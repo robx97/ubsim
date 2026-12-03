@@ -70,6 +70,8 @@
 #include "GenerateIsotropicSinglePhoton.h"
 #include "ModifyParticle.h"
 #include "AddRadCorrCollinearPhoton.h"
+// New rad. correction implementation based on paper tables
+#include "AddRadCorrNoncollinearPhoton.h"
 
 ///Event Generation using GENIE, cosmics or single particles
 namespace evgen {
@@ -195,6 +197,12 @@ namespace evgen {
     bool fRadCorrForceEmission; ///< always add a photon and store the emission probability as the photon MCParticle weight
     bool fRadCorrRequireRadiation; ///< only keep events in which a photon was added
     TRandom3 fRadCorrRandom; ///< random generator for the radiative-correction photon
+    std::string fRadCorrModel; ///< choose between SCET collinear and table-based noncollinear radiative photon models
+    std::string fRadCorrTableFile; ///<  point to xsec tables
+    double fRadCorrMinAngle; ///<  muon-photon opening angle threshold for collinear/noncollinear separation
+    bool fRadCorrExtrapolate; ///<  if True, allow extrapolation beyond paper table ranges. If False, interpolate only.
+
+    std::unique_ptr<radcorr::NoncollinearPhoton> fRadCorrNoncollinear;  ///<
 
   };
 }
@@ -234,6 +242,10 @@ namespace evgen{
     , fRadCorrMaxAngle(pset.get<double>("RadCorrMaxAngle", 60.))
     , fRadCorrForceEmission(pset.get<bool>("RadCorrForceEmission", false))
     , fRadCorrRequireRadiation(pset.get<bool>("RadCorrRequireRadiation", false))
+    , fRadCorrModel(pset.get<std::string>("RadCorrModel", "Collinear"))
+    , fRadCorrTableFile(pset.get<std::string>("RadCorrTableFile", ""))
+    , fRadCorrMinAngle(pset.get<double>("RadCorrMinAngle", 20.))
+    , fRadCorrExtrapolate(pset.get<bool>("RadCorrExtrapolate", true))
   {
     fStopwatch.Start();
 
@@ -287,6 +299,7 @@ namespace evgen{
     // seed for the radiative-correction photon, from NuRandomService (a separate seed from GENIE's)
     // unless set in the configuration. Not TRandom3(0): its time-based seed was seen to repeat
     // for grid jobs started in the same second on the same node.
+    
     unsigned int radcorr_seed;
     if (!pset.get_if_present("RadCorrRandomSeed", radcorr_seed))
       radcorr_seed = art::ServiceHandle<rndm::NuRandomService>()->getSeed("radcorr");
@@ -508,18 +521,33 @@ namespace evgen{
       if (fPrintParticles) PrintParticles(truth);
     }
 
-	  if (fAddRadCorrPhoton) {
-	    if (fPrintParticles) std::cout << "Adding radiative-correction collinear photon" << std::endl;
-	    bool radiated = false;
-	    AddRadCorrCollinearPhoton(fRadCorrLeptonPdg, fRadCorrDeltaE, fRadCorrMaxAngle, fRadCorrForceEmission, fPrintParticles, fRadCorrRandom, truth, radiated);
-	    if (fPrintParticles) PrintParticles(truth);
-	    if (fRadCorrRequireRadiation && !radiated) {
-	      // drop this interaction; the POT is still counted, like a filter
-	      if (fPrintParticles) std::cout << "No radiative-correction photon added, skipping this interaction" << std::endl;
-	      continue;
-	    }
-	  }
+      if (fAddRadCorrPhoton) {
 
+        bool radiated = false;
+
+        if (fRadCorrModel == "Collinear") {
+
+          AddRadCorrCollinearPhoton(
+            fRadCorrLeptonPdg, fRadCorrDeltaE, fRadCorrMaxAngle,
+            fRadCorrForceEmission, fPrintParticles, fRadCorrRandom,
+            truth, radiated);
+
+        } else if (fRadCorrModel == "NoncollinearTable") {
+
+          AddRadCorrNoncollinearPhoton(
+            *fRadCorrNoncollinear,
+            fRadCorrLeptonPdg, fRadCorrDeltaE, fRadCorrMinAngle,
+            fRadCorrExtrapolate, fRadCorrForceEmission, fPrintParticles,
+            fRadCorrRandom, truth, radiated
+              );
+        }
+
+        if (fPrintParticles)
+          PrintParticles(truth);
+
+        if (fRadCorrRequireRadiation && !radiated)
+          continue;
+        }
 	  truthcol ->push_back(truth);
 	  fluxcol  ->push_back(flux);
 	  gtruthcol->push_back(gTruth);
