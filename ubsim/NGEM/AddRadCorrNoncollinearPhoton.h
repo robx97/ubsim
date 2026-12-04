@@ -17,7 +17,7 @@
 #include "nusimdata/SimulationBase/MCParticle.h"
 
 #include "RadCorrCollinearPhoton.h"
-#include "RadCorrNonCollinearPhoton.h"
+#include "RadCorrNoncollinearPhoton.h"
 
 namespace evgen {
 
