@@ -279,6 +279,20 @@ namespace evgen{
       fBeamType = ::sim::kUnknown;
 
     art::ServiceHandle<geo::Geometry> geo;
+    if (fAddRadCorrPhoton && fRadCorrModel == "NoncollinearTable") {
+      std::cout << "[RadCorr] Initializing noncollinear model" << std::endl;
+      std::cout << "[RadCorr] Table file: " << fRadCorrTableFile << std::endl;
+      fRadCorrNoncollinear =
+          std::make_unique<radcorr::NoncollinearPhoton>(
+              fRadCorrTableFile,
+              1000.0 * fRadCorrDeltaE,
+              fRadCorrMinAngle
+          );
+
+      std::cout << "[RadCorr] Model initialized at address: "
+                << fRadCorrNoncollinear.get()
+                << std::endl;
+      }
 
     signed int temp_seed; // the seed read by GENIEHelper is a signed integer...
     fhicl::ParameterSet GENIEconfig(pset);
@@ -304,6 +318,7 @@ namespace evgen{
     if (!pset.get_if_present("RadCorrRandomSeed", radcorr_seed))
       radcorr_seed = art::ServiceHandle<rndm::NuRandomService>()->getSeed("radcorr");
     fRadCorrRandom.SetSeed(radcorr_seed);
+      
     mf::LogInfo("GENIEGenNGEM") << "radiative-correction photon random seed: " << radcorr_seed;
     
     fGENIEHelp = new evgb::GENIEHelper(GENIEconfig, 
@@ -533,12 +548,15 @@ namespace evgen{
             truth, radiated);
 
         } else if (fRadCorrModel == "NoncollinearTable") {
-
-          AddRadCorrNoncollinearPhoton(
-            *fRadCorrNoncollinear,
-            fRadCorrLeptonPdg, fRadCorrDeltaE, fRadCorrMinAngle,
-            fRadCorrExtrapolate, fRadCorrForceEmission, fPrintParticles,
-            fRadCorrRandom, truth, radiated
+            if (!fRadCorrNoncollinear) {
+              throw std::runtime_error("Interpolator was not initialized!");
+                }
+        
+            AddRadCorrNoncollinearPhoton(
+              *fRadCorrNoncollinear,
+              fRadCorrLeptonPdg, fRadCorrDeltaE, fRadCorrMinAngle,
+              fRadCorrExtrapolate, fRadCorrForceEmission, fPrintParticles,
+              fRadCorrRandom, truth, radiated
               );
         }
 
