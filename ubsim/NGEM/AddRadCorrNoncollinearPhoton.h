@@ -5,6 +5,8 @@
 #include <iostream>
 #include <cmath>
 #include <cstdlib>
+#include <stdexcept>
+#include <algorithm>
 
 // ROOT
 #include "TRandom3.h"
@@ -16,45 +18,9 @@
 #include "nusimdata/SimulationBase/MCTruth.h"
 #include "nusimdata/SimulationBase/MCParticle.h"
 
-#include "RadCorrCollinearPhoton.h"
 #include "RadCorrNoncollinearPhoton.h"
 
 namespace evgen {
-
-  // Adds one QED radiative-correction photon, collinear with the outgoing
-  // charged lepton of a CC interaction, following Tomalak et al.,
-  // Phys. Rev. D 106, 093006 (2022), Eqs. (35)-(36).
-  //
-  // The GENIE final-state lepton is treated as the tree-level lepton "jet":
-  //   E_tree = E_lep(GENIE),  E_gamma = (1 - x) E_tree,  E_lep' = x E_tree,
-  // and (x, eta) are sampled from dj/deta in the region
-  //   E_gamma > deltaE,  E_lep' > m_lep,  lepton-photon opening angle < maxAngleDeg.
-  // The radiated lepton and photon are placed so that their summed momentum
-  // stays along the original lepton direction, with the sampled opening angle
-  // between them and a uniformly random azimuth around that axis. Energy is
-  // conserved exactly, but the lepton + photon system has invariant mass
-  //   M^2 = m_lep^2 + 2 E_gamma (E_lep' - p_lep' cos(opening angle)) > m_lep^2,
-  // so its 3-momentum magnitude is smaller than the tree-level lepton's. This is
-  // negligible for small opening angles, but reaches tens of MeV for wide-angle
-  // photons near maxAngleDeg. The missing momentum is not given to the
-  // (unmodified) hadronic system.
-  //
-  // Particle list: the GENIE lepton is kept at its index with its tree-level kinematics,
-  // but with status 3 (decayed, as for pi0s in ManuallyDecayPi0sToTwoPhotons), and the
-  // radiated lepton and the photon are appended as its status-1 daughters. Only status-1
-  // particles are tracked by Geant4. MCNeutrino::Lepton() stays the tree-level lepton, so
-  // GENIE event reweighting (which rebuilds the GENIE event with the final-state lepton
-  // momentum from MCNeutrino::Lepton()) sees exactly the original GENIE event.
-  //
-  // Emission modes:
-  //   forceEmission = false: a photon is added with probability P(E_tree), where P is
-  //     the integral of j over the allowed region. The resulting sample is unweighted.
-  //   forceEmission = true:  a photon is always added (when P > 0), and the photon's
-  //     MCParticle::Weight() is set to P, the weight to apply to the event.
-  //
-  // verbose = true also prints a line for every interaction, not just when a photon is added.
-  //
-  // Returns P (0 if the event is not eligible). radiated is set true if a photon was added.
 
   inline double AddRadCorrNoncollinearPhoton(
     const radcorr::NoncollinearPhoton& model,
@@ -73,7 +39,8 @@ namespace evgen {
 
     // find the outgoing CC lepton
     int lepton_index = -1;
-    if (originalMCTruth.NeutrinoSet() && originalMCTruth.GetNeutrino().CCNC() == simb::kCC) {
+    if (originalMCTruth.NeutrinoSet() && originalMCTruth.GetNeutrino().CCNC() == simb::kCC &&
+        originalMCTruth.GetNeutrino().Nu().PdgCode() == 14) {
       const int lepton_track_id = originalMCTruth.GetNeutrino().Lepton().TrackId();
       for (int i = 0; i < originalMCTruth.NParticles(); ++i) {
         const simb::MCParticle& part = originalMCTruth.GetParticle(i);
@@ -84,50 +51,36 @@ namespace evgen {
       }
     }
 
-    const double maxAngleRad = maxAngleDeg * TMath::DegToRad();
-    double prob = 0.0;
-    if (lepton_index >= 0) {
-      //in the future, maybe separate nus from nubars
-      const simb::MCParticle& neutrino = originalMCTruth.GetNeutrino();
-      const simb::MCParticle& lepton = originalMCTruth.GetParticle(lepton_index);
-      const double m_lep = lepton.Mass();
-      const double Enu = neutrino.Nu().E();
-      const double Emu = lepton.E();
-      constexpr double M_N = 0.939;
-
-      const double Q2_lepton = 2.0 * M_N * (Enu - Emu);
-      unsigned int flags = 0;
-      double prob = model.CrossSectionRatio(
-            Enu,
-            Q2_lepton,
-            &flags,
-            extrapolate
-    );
-    if (verbose) {
-      std::cout
-        << "Noncollinear radiation:"
-        << " Enu = " << Enu
-        << " Emu = " << Emu
-        << " Q2lep = " << Q2_lepton
-        << " Ratio/Prob. = " << prob
-        << " Flags = " << flags
-        << std::endl;
-    }
-
-    // sample the photon energy fraction x and angle
+    const double minAngleRad = minAngleDeg * TMath::DegToRad();
+    double prob = 0.0; // provisional ratio, not a validated emission probability
     double x_sample = 0.0;
     double eta = 0.0;
-    if (prob > 0.0 && (forceEmission || randomGen.Uniform(0.0, 1.0) < prob)) {
-      const simb::MCParticle& lepton = originalMCTruth.GetParticle(lepton_index);
-      radiated = radcorr::SampleNoncollinearPhoton(
-        Emu,
-        m_lep,
-        deltaE,
-        minAngleRad,
-        randomGen,
-        x_sample,
-        eta
-    )
+    if (lepton_index >= 0) {
+      const auto& nuInfo = originalMCTruth.GetNeutrino();
+      const auto& lepton = originalMCTruth.GetParticle(lepton_index);
+      const double Enu = nuInfo.Nu().E();
+      const double Emu = lepton.E();
+      const double m_lep = lepton.Mass();
+      constexpr double M_N = 0.939;
+      const double Q2_lepton = 2.0 * M_N * (Enu - Emu);
+      unsigned int flags = 0;
+      if (std::isfinite(Enu) && Enu > 0.0 &&
+          std::isfinite(Q2_lepton) && Q2_lepton >= 0.0) {
+        prob = model.CrossSectionRatio(Enu, Q2_lepton, &flags, extrapolate);
+      }
+      if (verbose) {
+        std::cout << "Noncollinear radiation: Enu = " << Enu
+                  << " Emu = " << Emu << " Q2lep = " << Q2_lepton
+                  << " Ratio = " << prob << " Flags = " << flags << std::endl;
+      }
+      if (std::isfinite(prob) && prob > 0.0) {
+        if (!forceEmission && prob > 1.0)
+          throw std::runtime_error("Noncollinear lookup ratio > 1; use forced emission for tests");
+        if (forceEmission || randomGen.Uniform(0.0, 1.0) < prob) {
+          radiated = radcorr::SampleNoncollinearPhoton(
+              Emu, m_lep, deltaE, minAngleRad, randomGen, x_sample, eta);
+        }
+      }
     }
 
     if (!radiated) {
@@ -139,6 +92,7 @@ namespace evgen {
     } else {
       const simb::MCParticle& lepton = originalMCTruth.GetParticle(lepton_index);
       const double E_tree = lepton.E();
+      const double m_lep = lepton.Mass();
       const double x = x_sample;
       const double opening_angle = eta * m_lep / E_tree;
 
@@ -204,7 +158,7 @@ namespace evgen {
       gamma.AddTrajectoryPoint(lepton.Position(), gamma_momentum);
       newMCTruth.Add(gamma);
 
-      std::cout << "Rad corr: added photon, E_tree = " << E_tree << " GeV, emission probability = " << prob << ", x = " << x << ", eta = " << eta
+      std::cout << "Rad corr: added photon, E_tree = " << E_tree << " GeV, lookup ratio = " << prob << ", x = " << x << ", eta = " << eta
                 << ", E_gamma = " << E_gamma << " GeV, opening angle = " << opening_angle * TMath::RadToDeg() << " deg" << std::endl;
       TLorentzVector diff = lepton.Momentum() - lep_momentum - gamma_momentum;
       std::cout << "Rad corr: (tree lepton - radiated lepton - photon) 4-momentum: ("
@@ -212,7 +166,8 @@ namespace evgen {
     }
 
     // Copy over the neutrino information
-    simb::MCNeutrino neutrino = originalMCTruth.GetNeutrino();
+    if (originalMCTruth.NeutrinoSet()) {
+    const auto& neutrino = originalMCTruth.GetNeutrino();
     int CCNC = neutrino.CCNC();
     int mode = neutrino.Mode();
     int interactionType = neutrino.InteractionType();
@@ -224,23 +179,26 @@ namespace evgen {
     double y = neutrino.Y();
     double qsqr = neutrino.QSqr();
     newMCTruth.SetNeutrino(CCNC, mode, interactionType, target, nucleon, quark, w, x, y, qsqr);
+    }
     newMCTruth.SetOrigin(originalMCTruth.Origin());
 
     return prob;
   }
 
   // In-place convenience wrapper
-  inline double AddRadCorrCollinearPhoton(int leptonPdg, double deltaE, double maxAngleDeg,
-                                          bool forceEmission, bool verbose, TRandom3& randomGen,
-                                          simb::MCTruth& mcTruth, bool& radiated) {
+  inline double AddRadCorrNoncollinearPhoton(
+      const radcorr::NoncollinearPhoton& model,
+      int leptonPdg, double deltaE, double minAngleDeg,
+      bool extrapolate, bool forceEmission, bool verbose,
+      TRandom3& randomGen, simb::MCTruth& mcTruth, bool& radiated) {
     simb::MCTruth newTruth;
-    double prob = AddRadCorrCollinearPhoton(leptonPdg, deltaE, maxAngleDeg, forceEmission, verbose, randomGen, mcTruth, newTruth, radiated);
-    if (radiated) {
-      mcTruth = newTruth;
-    }
+    const double prob = AddRadCorrNoncollinearPhoton(
+        model, leptonPdg, deltaE, minAngleDeg, extrapolate,
+        forceEmission, verbose, randomGen, mcTruth, newTruth, radiated);
+    if (radiated) mcTruth = newTruth;
     return prob;
   }
 
 } // namespace evgen
 
-#endif // EVGEN_ADD_RADCORR_COLLINEAR_PHOTON_H
+#endif // EVGEN_ADD_RADCORR_NONCOLLINEAR_PHOTON_H

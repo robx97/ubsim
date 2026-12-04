@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 #include "TRandom3.h"
+#include "TMath.h"
 namespace evgen {
 namespace radcorr {
 inline bool SampleNoncollinearPhoton(
@@ -24,7 +25,9 @@ inline bool SampleNoncollinearPhoton(
                                      ) {
     const double eGammaMax = eTree - mLepton;
     
-    if (deltaE <= 0.0 ||
+    if (!std::isfinite(eTree) || !std::isfinite(mLepton) ||
+        !std::isfinite(deltaE) || !std::isfinite(minAngleRad) ||
+        mLepton <= 0.0 || deltaE <= 0.0 ||
         eGammaMax <= deltaE ||
         minAngleRad < 0.0 ||
         minAngleRad >= TMath::Pi()) {
@@ -39,16 +42,19 @@ inline bool SampleNoncollinearPhoton(
                       std::log(eGammaMax / deltaE)
                       );
     
-    // Uniform in solid angle outside the cone.
     x = 1.0 - eGamma / eTree;
-    const double inv_gamma = mLepton / (eTree * x)
+    const double inv_gamma = mLepton / (eTree * x);
     const double inv_gamma_sq = inv_gamma * inv_gamma;
-    const double pi_sq = TMath::Pi()*TMath::Pi();
-    const double u = rng.Uniform(0.0, 1.0);
-    const double num = u * pi_sq * inv_gamma_sq;
-    const double den = pi_sq * (1.0 - u) + inv_gamma_sq;
-    const double openingAngle = std::sqrt(num / den); // fast approx. from lorentzian tail. Avoids using a CDF based GEANT-4 like approach.
-    
+    const double pi_sq = TMath::Pi() * TMath::Pi();
+    const double min_sq = minAngleRad * minAngleRad;
+    // Survival function S(theta) = a^2 / (theta^2 + a^2).
+    const double s_min = inv_gamma_sq / (min_sq + inv_gamma_sq);
+    const double s_max = inv_gamma_sq / (pi_sq + inv_gamma_sq);
+    const double survival = s_max + rng.Uniform() * (s_min - s_max);
+    const double theta_sq = inv_gamma_sq * (1.0 / survival - 1.0);
+    const double openingAngle = std::max(minAngleRad,
+        std::min(TMath::Pi(), std::sqrt(std::max(0.0, theta_sq))));
+
     eta = openingAngle * eTree / mLepton;
     
     return true;
